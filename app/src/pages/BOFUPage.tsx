@@ -2,12 +2,12 @@ import { useState, useMemo } from 'react';
 import { useAdPerformance, useCampaignMetrics, useIngestionLog } from '../lib/queries';
 import { formatEUR, formatEURCompact, formatNumber, formatPercent, computeDays, formatDays, formatDuration } from '../lib/formatters';
 import {
-  detectObjective,
+  detectBofuObjective,
   sum, wavg,
   computeVideoKPIs, buildCampaignVideoTotals, computeWatchDepth,
   shortLabel,
-  type Objective,
-  OBJECTIVES, OBJECTIVE_ORDER,
+  type BofuObjective,
+  BOFU_OBJECTIVES, BOFU_OBJECTIVE_ORDER,
 } from '../lib/campaignUtils';
 import { useFunnelAdTable } from '../hooks/useFunnelAdTable';
 import MetricCard from '../components/ui/MetricCard';
@@ -26,20 +26,26 @@ export default function BOFUPage() {
   const { data: adPerformance = [] } = useAdPerformance('BOFU');
   const { data: logs } = useIngestionLog();
 
-  const [selectedObjective, setSelectedObjective] = useState<Objective>('All');
+  const [selectedObjective, setSelectedObjective] = useState<BofuObjective>('All');
   const [videoMetricMode, setVideoMetricMode] = useState<'video' | 'general'>('video');
 
   // ── Campaigns with objective labels ──────────────────────────────────────
   const campaignsWithObjective = useMemo(() => {
     if (!data) return [];
-    return data.map(c => ({ ...c, objective: detectObjective(c.name) }));
+    return data.map(c => ({ ...c, objective: detectBofuObjective(c.name) }));
   }, [data]);
+
+  // Only show filter pills for objectives that actually exist in the current data
+  const presentObjectives = useMemo<BofuObjective[]>(() => {
+    const present = new Set(campaignsWithObjective.map(c => c.objective));
+    return BOFU_OBJECTIVES.filter(o => o === 'All' || present.has(o as Exclude<BofuObjective, 'All'>));
+  }, [campaignsWithObjective]);
 
   const filteredCampaigns = useMemo(() => {
     const list = selectedObjective === 'All'
       ? campaignsWithObjective
       : campaignsWithObjective.filter(c => c.objective === selectedObjective);
-    return [...list].sort((a, b) => OBJECTIVE_ORDER.indexOf(a.objective) - OBJECTIVE_ORDER.indexOf(b.objective));
+    return [...list].sort((a, b) => BOFU_OBJECTIVE_ORDER.indexOf(a.objective) - BOFU_OBJECTIVE_ORDER.indexOf(b.objective));
   }, [campaignsWithObjective, selectedObjective]);
 
   // ── Status map for ad-row normalisation ──────────────────────────────────
@@ -89,7 +95,7 @@ export default function BOFUPage() {
   const { totalVideoViews, totalVideoCompletions, totalVideoQ1, totalVideoQ2, totalVideoQ3,
           totalVideoStarts, avgViewRate, avgCPV, videoCompletionRate, avgWatchDepth } = videoKPIs;
 
-  const isVideoObjective = selectedObjective === 'Video Views';
+  const isVideoObjective = selectedObjective === 'Video Views' || selectedObjective === 'Factory Visit Videos';
 
   // ── Per-campaign video totals ─────────────────────────────────────────────
   const campaignVideoTotals = useMemo(() => buildCampaignVideoTotals(filteredAdRows), [filteredAdRows]);
@@ -129,7 +135,7 @@ export default function BOFUPage() {
       <div className="content">
         <div className="page-header page-header-bofu">
           <h2>FIOLAX Experience</h2>
-          <p>BOFU • Lead Gen</p>
+          <p>BOFU • Conversions &amp; Lead Gen</p>
         </div>
         <div style={{ padding: '3rem', textAlign: 'center', color: '#5A6577', background: '#fff', border: '1px solid #E0E4EA' }}>
           <p style={{ fontSize: '15px', marginBottom: '0.5rem', fontWeight: 600, color: '#062E62' }}>
@@ -137,7 +143,7 @@ export default function BOFUPage() {
           </p>
           {hasSynced && (
             <p style={{ marginBottom: '0.5rem' }}>
-              A sync has been performed, but no campaigns matching the BOFU (Lead Gen) stage criteria were found.
+              A sync has been performed, but no campaigns matching the BOFU (Conversions &amp; Lead Gen) stage criteria were found.
             </p>
           )}
           <p>Click <strong>Sync Now</strong> in the header to {hasSynced ? 'refresh' : 'load your LinkedIn campaigns'}.</p>
@@ -152,7 +158,7 @@ export default function BOFUPage() {
       {/* Page Header */}
       <div className="page-header page-header-bofu">
         <h2>FIOLAX Experience</h2>
-        <p>BOFU • Lead Gen</p>
+        <p>BOFU • Conversions &amp; Lead Gen</p>
       </div>
 
       {/* ── Filter Bar ── */}
@@ -160,7 +166,7 @@ export default function BOFUPage() {
         <div className="filter-group">
           <span className="filter-label">Filter</span>
           <div className="filter-pills">
-            {OBJECTIVES.map(obj => (
+            {presentObjectives.map(obj => (
               <button
                 key={obj}
                 className={`filter-pill${selectedObjective === obj ? ' active' : ''}`}
@@ -255,7 +261,7 @@ export default function BOFUPage() {
                     <th>Campaign Name</th><th>Objective</th><th>Status</th><th className="td-num">Ads</th>
                     {!(isVideoObjective && videoMetricMode === 'video') && <><th className="td-num" title="Total Spend in Euros">Spent</th><th className="td-num">Impressions</th></>}
                     {isVideoObjective && videoMetricMode === 'video' ? (
-                      <><th className="td-num" title="Video Views">Video Views</th><th className="td-num" title="View Rate">VR%</th><th className="td-num" title="Video Starts">VS</th><th className="td-num" title="25% watched">25%</th><th className="td-num" title="50% watched">50%</th><th className="td-num" title="75% watched">75%</th><th className="td-num" title="Completions">100%</th><th className="td-num" title="Completion Rate">CR%</th><th className="td-num" title="Cost Per View">CPV</th><th className="td-num" title="Avg Watch Depth">AWD%</th></>
+                      <><th className="td-num" title="Video Views">Video Views</th><th className="td-num" title="View Rate">VR%</th><th className="td-num" title="Video Starts">VS</th><th className="td-num" title="25% watched">25%</th><th className="td-num" title="50% watched">50%</th><th className="td-num" title="75% watched">75%</th><th className="td-num" title="Completions">100%</th><th className="td-num" title="Completion Rate">CR%</th><th className="td-num" title="Cost Per View">CPV</th><th className="td-num" title="Avg Watch Depth">AWD%</th><th className="td-num" title="Avg Watch Duration">AWD</th></>
                     ) : (
                       <><th className="td-num" title="Reach">Reach</th><th className="td-num">Clicks</th><th className="td-num" title="CTR">CTR</th><th className="td-num" title="CPM">CPM</th><th className="td-num" title="CPC">CPC</th><th className="td-num" title="Website Conversions">Conv.</th><th className="td-num" title="LinkedIn Lead Gen Form fills">Leads</th><th className="td-num" title="CPL">CPL</th><th className="td-num" title="Days running">Days</th></>
                     )}
@@ -284,7 +290,7 @@ export default function BOFUPage() {
                       return (
                         <tr key={c.id}>
                           <td>{c.name}</td>
-                          <td><span className={`objective-tag objective-${c.objective.toLowerCase().replace(' ', '-')}`}>{c.objective}</span></td>
+                          <td><span className={`objective-tag objective-${c.objective.toLowerCase().replace(/ /g, '-')}`}>{c.objective}</span></td>
                           <td><Badge status={c.status} /></td>
                           <td className="td-nowrap td-num">{c.ad_count}</td>
                           <td className="td-nowrap td-num">{formatNumber(v.video_views)}</td>
@@ -315,7 +321,7 @@ export default function BOFUPage() {
                     return (
                       <tr key={c.id}>
                         <td>{c.name}</td>
-                        <td><span className={`objective-tag objective-${c.objective.toLowerCase().replace(' ', '-')}`}>{c.objective}</span></td>
+                        <td><span className={`objective-tag objective-${c.objective.toLowerCase().replace(/ /g, '-')}`}>{c.objective}</span></td>
                         <td><Badge status={c.status} /></td>
                         <td className="td-nowrap td-num">{c.ad_count}</td>
                         <td className="td-nowrap td-num">{formatEUR(spend)}</td>
@@ -343,25 +349,30 @@ export default function BOFUPage() {
 
             if (selectedObjective === 'All') {
               const OBJECTIVE_COLORS: Record<string, string> = {
-                'Awareness': '#062E62', 'Engagement': '#0050FF', 'Video Views': '#3B82F6',
+                'Factory Visit Videos':  '#3B82F6',
+                'Factory Visit Statics': '#062E62',
+                'Factory Visit':         '#0050FF',
+                'Website Conversions':   '#7C3AED',
+                'Lead Gen':              '#059669',
+                'Awareness':             '#0891B2',
+                'Engagement':            '#0050FF',
+                'Video Views':           '#D97706',
               };
-              type ObjKey = 'Awareness' | 'Engagement' | 'Video Views';
-              const objKeys: ObjKey[] = ['Awareness', 'Engagement', 'Video Views'];
-              const grouped = objKeys.reduce<Record<ObjKey, { impressions: number; clicks: number }>>((acc, k) => {
-                acc[k] = { impressions: 0, clicks: 0 }; return acc;
-              }, {} as any);
+              const grouped = new Map<string, { impressions: number; clicks: number }>();
               filteredCampaigns.forEach(c => {
-                const obj = c.objective as ObjKey;
-                if (!grouped[obj]) return;
-                grouped[obj].impressions += c.latest_metric?.impressions ?? 0;
-                grouped[obj].clicks      += c.latest_metric?.clicks      ?? 0;
+                const obj = c.objective;
+                const prev = grouped.get(obj) ?? { impressions: 0, clicks: 0 };
+                grouped.set(obj, {
+                  impressions: prev.impressions + (c.latest_metric?.impressions ?? 0),
+                  clicks:      prev.clicks      + (c.latest_metric?.clicks      ?? 0),
+                });
               });
-              const activeKeys = objKeys.filter(k => grouped[k].impressions > 0 || grouped[k].clicks > 0);
+              const activeKeys = BOFU_OBJECTIVE_ORDER.filter(k => grouped.has(k));
               chartLabels    = activeKeys;
-              chartColors    = activeKeys.map(k => OBJECTIVE_COLORS[k]);
-              impressionVals = activeKeys.map(k => grouped[k].impressions);
+              chartColors    = activeKeys.map(k => OBJECTIVE_COLORS[k] ?? '#3B82F6');
+              impressionVals = activeKeys.map(k => grouped.get(k)!.impressions);
               ctrVals        = activeKeys.map(k => {
-                const { clicks, impressions } = grouped[k];
+                const { clicks, impressions } = grouped.get(k)!;
                 return impressions > 0 ? parseFloat(((clicks / impressions) * 100).toFixed(3)) : 0;
               });
               chartTitle1 = 'Impressions by Objective';

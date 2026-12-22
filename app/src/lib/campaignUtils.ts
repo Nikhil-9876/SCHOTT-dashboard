@@ -55,6 +55,55 @@ export function isWebsiteVisitsCampaign(name: string): boolean {
     || n.includes('website visit') || n.includes('web visit');
 }
 
+// ── BOFU Objective ────────────────────────────────────────────────────────────
+// Naming tokens:
+//   factoryvisit + video      → Factory Visit Videos
+//   factoryvisit + static/sia → Factory Visit Statics
+//   factoryvisit              → Factory Visit
+//   _lg_ / leadgen / lead     → Lead Gen
+//   _wc_ / conversion         → Website Conversions
+//   _vv_ / video view         → Video Views
+//   _eng_ / engagement        → Engagement
+//   _aw_ / default            → Awareness
+export type BofuObjective =
+  | 'All'
+  | 'Factory Visit Videos'
+  | 'Factory Visit Statics'
+  | 'Factory Visit'
+  | 'Website Conversions'
+  | 'Lead Gen'
+  | 'Awareness'
+  | 'Engagement'
+  | 'Video Views';
+
+export const BOFU_OBJECTIVE_ORDER: Exclude<BofuObjective, 'All'>[] = [
+  'Factory Visit Videos',
+  'Factory Visit Statics',
+  'Factory Visit',
+  'Website Conversions',
+  'Lead Gen',
+  'Awareness',
+  'Engagement',
+  'Video Views',
+];
+
+export const BOFU_OBJECTIVES: BofuObjective[] = ['All', ...BOFU_OBJECTIVE_ORDER];
+
+export function detectBofuObjective(campaignName: string): Exclude<BofuObjective, 'All'> {
+  const n = campaignName.toLowerCase();
+  const hasFactoryVisit = n.includes('factoryvisit') || n.includes('factory visit') || n.includes('factory-visit');
+  if (hasFactoryVisit) {
+    if (n.includes('video') || n.includes('_vv_')) return 'Factory Visit Videos';
+    if (n.includes('static') || n.includes('_sia')) return 'Factory Visit Statics';
+    return 'Factory Visit';
+  }
+  if (n.includes('_lg_') || n.includes('leadgen') || n.includes('lead gen') || n.includes('_lead_')) return 'Lead Gen';
+  if (n.includes('_wc_') || n.includes('conversion')) return 'Website Conversions';
+  if (n.includes('_vv_') || n.includes('_videoview') || n.includes('video view')) return 'Video Views';
+  if (n.includes('_eng_') || n.includes('_engagement') || n.includes('engagement')) return 'Engagement';
+  return 'Awareness';
+}
+
 // ── Aggregation helpers ───────────────────────────────────────────────────────
 export function sum(
   campaigns: CampaignWithMetrics[],

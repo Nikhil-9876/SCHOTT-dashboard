@@ -76,7 +76,56 @@ const FUNNEL_STAGE_OVERRIDES: Record<string, 'TOFU' | 'MOFU' | 'BOFU'> = {
   // 2026/10/15_IN_ToFu_IN_T_PharmaTubing_FIOLAX-T_pharma-tubings_webinar_2026/10/15_sia
   // Moved TOFU → MOFU per client request 2026-10-21 (name contains "ToFu" but campaign is MOFU)
   '896078813': 'MOFU',
+  // Factory Visit BoFu campaigns — raw LinkedIn name is "FIOLAX-T-pharma-tubings-2026/12/20"
+  // (missing YYYY/MM/DD_ prefix; funnel stage is in the campaign group name).
+  '916507443': 'BOFU', // T_TUBING_BoFu_IN_FIOLAX_FactoryVisit_Videos
+  '916419583': 'BOFU', // T_TUBING_BoFu_IN_FIOLAX_FactoryVisit_Statics
 };
+
+// Optional display-name overrides for pinned campaigns whose raw LinkedIn name
+// either lacks the naming convention or is duplicated across multiple campaigns.
+// Keep "FIOLAX-T" / "pharma-tubings" so LINKEDIN_CAMPAIGN_NAME_INCLUDES continues to match.
+const CAMPAIGN_NAME_OVERRIDES: Record<string, string> = {
+  '916507443': '2026/12/20_IN_BoFu_IN_T_PharmaTubing_FIOLAX-T_pharma-tubings_FactoryVisit_Videos',
+  '916419583': '2026/12/20_IN_BoFu_IN_T_PharmaTubing_FIOLAX-T_pharma-tubings_FactoryVisit_Statics',
+};
+
+function isFactoryVisitOrBofuGroup(groupName: string) {
+  const g = groupName.toLowerCase();
+  return g.includes('bofu') || g.includes('factoryvisit') || g.includes('factory visit');
+}
+
+function buildNormalizedGroupCampaignName(rawName: string, groupName: string, startIso: string | null) {
+  const prefix = startIso ? startIso.replace(/-/g, '/') : '2026/07/01';
+  const cleanGroup = groupName.trim().replace(/\s+/g, '-');
+  return `${prefix}_${cleanGroup}_${rawName.trim()}`;
+}
+
+async function fetchCampaignGroupName(
+  adAccountId: string,
+  campaignGroupUrn: string | undefined,
+  headers: Record<string, string>,
+  cache: Map<string, string | null>,
+): Promise<string | null> {
+  if (!campaignGroupUrn) return null;
+  if (cache.has(campaignGroupUrn)) return cache.get(campaignGroupUrn) ?? null;
+  const cgId = campaignGroupUrn.split(':').pop();
+  if (!cgId) return null;
+  try {
+    const res = await fetch(`https://api.linkedin.com/rest/adAccounts/${adAccountId}/adCampaignGroups/${cgId}`, { headers });
+    if (!res.ok) {
+      cache.set(campaignGroupUrn, null);
+      return null;
+    }
+    const data = await res.json();
+    const name = typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : null;
+    cache.set(campaignGroupUrn, name);
+    return name;
+  } catch {
+    cache.set(campaignGroupUrn, null);
+    return null;
+  }
+}
 
 function getAnalyticsLookbackDays() {
   const configuredDays = Number(Deno.env.get('LINKEDIN_ANALYTICS_LOOKBACK_DAYS'));
@@ -1122,51 +1171,87 @@ serve(async (req) => {
 
       // ── Naming convention enforcement ────────────────────────────────────────
       // Accepted campaigns MUST follow the convention: YYYY/MM/DD_REGION_FunnelStage_...,
-      // Campaigns that do not start with YYYY/MM/DD_ are rejected outright.
+      // OR be pinned in FUNNEL_STAGE_OVERRIDES, OR (for non-DRAFT post-cutoff campaigns
+      // matching LINKEDIN_CAMPAIGN_NAME_INCLUDES) belong to a BoFu / Factory Visit group.
       // The date prefix is also used for the 2026-07-01 start-date cutoff.
       const CAMPAIGN_START_CUTOFF = new Date('2026-07-01T00:00:00Z').getTime();
       const NAMING_CONVENTION_RE = /^(\d{4})\/(\d{2})\/(\d{2})_/;
 
-      const filteredCampaigns = campaigns.filter((rawCamp) => {
+      const campaignGroupCache = new Map<string, string | null>();
+      const campaignGroupMatchedBofu = new Set<string>();
+      const resolvedCampaignNames = new Map<string, string>();
+      const filteredCampaigns: { id: string | number; name?: string; status?: string }[] = [];
+
+      for (const rawCamp of campaigns) {
         const campaignId = String(rawCamp.id);
-        const campaignName = String(rawCamp.name ?? `LinkedIn campaign ${campaignId}`);
+        const rawCampaignName = String(rawCamp.name ?? `LinkedIn campaign ${campaignId}`);
+        const campaignName = CAMPAIGN_NAME_OVERRIDES[campaignId] ?? rawCampaignName;
         const campaignNameLower = campaignName.toLowerCase();
+        const isPinned = Boolean(FUNNEL_STAGE_OVERRIDES[campaignId]);
 
-        // 1. Name include filter (LINKEDIN_CAMPAIGN_NAME_INCLUDES env variable)
-        if (!campaignMatchesNameFilter(campaignName, campaignNameIncludes)) return false;
+        if (!isPinned) {
+          // 1. Name include filter (LINKEDIN_CAMPAIGN_NAME_INCLUDES env variable)
+          if (!campaignMatchesNameFilter(rawCampaignName, campaignNameIncludes)
+              && !campaignMatchesNameFilter(campaignName, campaignNameIncludes)) continue;
 
-        // 2. Explicit blocklist (LINKEDIN_CAMPAIGN_NAME_EXCLUDES env variable)
-        if (campaignNameExcludes.some((term) => campaignNameLower.includes(term))) {
-          console.log(`Skipping "${campaignName}" — matched explicit exclude list`);
-          return false;
+          // 2. Explicit blocklist (LINKEDIN_CAMPAIGN_NAME_EXCLUDES env variable)
+          if (campaignNameExcludes.some((term) => campaignNameLower.includes(term))) {
+            console.log(`Skipping "${rawCampaignName}" — matched explicit exclude list`);
+            continue;
+          }
         }
 
-        // 3. Naming convention gate — must start with YYYY/MM/DD_
+        // 3. Naming convention gate — must start with YYYY/MM/DD_, unless pinned or in a BoFu/FactoryVisit group
+        const runScheduleStart: number | undefined = (rawCamp as any).runSchedule?.start;
+        const hasRunStart = typeof runScheduleStart === 'number' && runScheduleStart > 0;
+        const startIso = hasRunStart ? new Date(runScheduleStart).toISOString().slice(0, 10) : null;
         const conventionMatch = campaignName.match(NAMING_CONVENTION_RE);
-        if (!conventionMatch) {
-          console.log(`Skipping "${campaignName}" — does not follow naming convention (expected YYYY/MM/DD_...)`);
-          return false;
+
+        if (!conventionMatch && !isPinned) {
+          // Fallback for active/completed campaigns whose funnel stage lives on the campaign group
+          if (rawCamp.status !== 'DRAFT' && hasRunStart && runScheduleStart! >= CAMPAIGN_START_CUTOFF) {
+            const groupName = await fetchCampaignGroupName(
+              adAccountId,
+              (rawCamp as any).campaignGroup as string | undefined,
+              apiHeaders,
+              campaignGroupCache,
+            );
+            if (groupName && isFactoryVisitOrBofuGroup(groupName)) {
+              campaignGroupMatchedBofu.add(campaignId);
+              resolvedCampaignNames.set(
+                campaignId,
+                buildNormalizedGroupCampaignName(rawCampaignName, groupName, startIso),
+              );
+              filteredCampaigns.push(rawCamp);
+              continue;
+            }
+          }
+          console.log(`Skipping "${rawCampaignName}" — does not follow naming convention (expected YYYY/MM/DD_...)`);
+          continue;
         }
 
         // 4. Start date cutoff — prefer LinkedIn API runSchedule.start, fall back to name prefix
-        const runScheduleStart: number | undefined = (rawCamp as any).runSchedule?.start;
-        let campaignStartMs: number;
-        if (typeof runScheduleStart === 'number' && runScheduleStart > 0) {
-          campaignStartMs = runScheduleStart;
-        } else {
-          // Parse precisely from the YYYY/MM/DD_ prefix already captured by conventionMatch
-          campaignStartMs = new Date(
-            `${conventionMatch[1]}-${conventionMatch[2]}-${conventionMatch[3]}T00:00:00Z`
-          ).getTime();
+        if (!isPinned) {
+          let campaignStartMs: number;
+          if (hasRunStart) {
+            campaignStartMs = runScheduleStart!;
+          } else if (conventionMatch) {
+            campaignStartMs = new Date(
+              `${conventionMatch[1]}-${conventionMatch[2]}-${conventionMatch[3]}T00:00:00Z`
+            ).getTime();
+          } else {
+            continue;
+          }
+
+          if (campaignStartMs < CAMPAIGN_START_CUTOFF) {
+            console.log(`Skipping "${rawCampaignName}" — start date ${new Date(campaignStartMs).toISOString().slice(0, 10)} is before 2026-07-01 cutoff`);
+            continue;
+          }
         }
 
-        if (campaignStartMs < CAMPAIGN_START_CUTOFF) {
-          console.log(`Skipping "${campaignName}" — start date ${new Date(campaignStartMs).toISOString().slice(0, 10)} is before 2026-07-01 cutoff`);
-          return false;
-        }
-
-        return true;
-      });
+        resolvedCampaignNames.set(campaignId, campaignName);
+        filteredCampaigns.push(rawCamp);
+      }
 
       // Delete campaigns that belong to a different ad account (stale from config change)
       await supabaseClient
@@ -1262,7 +1347,9 @@ serve(async (req) => {
 
       const campaignTasks = filteredCampaigns.map((rawCamp) => async () => {
         const campaignId = String(rawCamp.id);
-        const campaignName = String(rawCamp.name ?? `LinkedIn campaign ${campaignId}`);
+        const campaignName = resolvedCampaignNames.get(campaignId)
+          ?? CAMPAIGN_NAME_OVERRIDES[campaignId]
+          ?? String(rawCamp.name ?? `LinkedIn campaign ${campaignId}`);
         const campaignUrn = toLinkedInUrn(campaignId, 'sponsoredCampaign');
 
         const isVideoCampaign = campaignName.toLowerCase().includes('_vv_') || campaignName.toLowerCase().includes('video');
@@ -1287,12 +1374,15 @@ serve(async (req) => {
         let funnelStage: 'TOFU' | 'MOFU' | 'BOFU';
         if (FUNNEL_STAGE_OVERRIDES[campaignId]) {
           funnelStage = FUNNEL_STAGE_OVERRIDES[campaignId];
+        } else if (campaignGroupMatchedBofu.has(campaignId)) {
+          funnelStage = 'BOFU';
         } else {
           funnelStage = 'TOFU';
           const nameLower = campaignName.toLowerCase();
           if (nameLower.includes('mofu') || nameLower.includes('consideration') || nameLower.includes('traffic')) {
             funnelStage = 'MOFU';
-          } else if (nameLower.includes('bofu') || nameLower.includes('conversion') || nameLower.includes('lead')) {
+          } else if (nameLower.includes('bofu') || nameLower.includes('conversion') || nameLower.includes('lead')
+              || nameLower.includes('factoryvisit') || nameLower.includes('factory visit')) {
             funnelStage = 'BOFU';
           }
         }
@@ -1348,20 +1438,26 @@ serve(async (req) => {
           };
         });
         if (campaignMetricRows.length > 0) {
-          // Split rows: reach > 0 → full upsert (overwrite all cols including reach)
-          //             reach = 0 → ignoreDuplicates so we never overwrite a settled reach with 0
-          // LinkedIn's approximateMemberReach takes ~24h to settle; recent days often return 0.
-          const reachRows   = campaignMetricRows.filter((r) => r.reach > 0);
-          const noReachRows = campaignMetricRows.filter((r) => r.reach === 0);
+          // Always upsert all non-reach columns so conversions/leads/impressions always update.
+          // Then separately patch reach only for rows where LinkedIn returned a real value (> 0).
+          // LinkedIn's approximateMemberReach takes ~24h to settle (recent days return 0) and is
+          // not returned at all for dates older than ~90 days — we must never overwrite a good
+          // historical reach with a 0.
+          const rowsWithoutReach = campaignMetricRows.map(({ reach: _reach, ...rest }) => rest);
+          await supabaseClient
+            .from('campaign_metrics')
+            .upsert(rowsWithoutReach, { onConflict: 'campaign_id,date_range_start,date_range_end' });
+
+          const reachRows = campaignMetricRows.filter((r) => r.reach > 0);
           if (reachRows.length > 0) {
             await supabaseClient
               .from('campaign_metrics')
-              .upsert(reachRows, { onConflict: 'campaign_id,date_range_start,date_range_end' });
-          }
-          if (noReachRows.length > 0) {
-            await supabaseClient
-              .from('campaign_metrics')
-              .upsert(noReachRows, { onConflict: 'campaign_id,date_range_start,date_range_end', ignoreDuplicates: true });
+              .upsert(
+                reachRows.map(({ campaign_id, date_range_start, date_range_end, reach }) =>
+                  ({ campaign_id, date_range_start, date_range_end, reach })
+                ),
+                { onConflict: 'campaign_id,date_range_start,date_range_end' },
+              );
           }
         }
 
@@ -1455,18 +1551,23 @@ serve(async (req) => {
           });
 
           if (adPerfRows.length > 0) {
-            // Same reach-preservation split for ad-level metrics
-            const reachAdRows   = adPerfRows.filter((r) => r.reach > 0);
-            const noReachAdRows = adPerfRows.filter((r) => r.reach === 0);
+            // Same pattern: always upsert all non-reach columns so conversions/leads always update.
+            // Reach is patched separately only when LinkedIn returned a real value (> 0).
+            const adRowsWithoutReach = adPerfRows.map(({ reach: _reach, ...rest }) => rest);
+            await supabaseClient
+              .from('ad_performance_metrics')
+              .upsert(adRowsWithoutReach, { onConflict: 'campaign_id,creative_id,date' });
+
+            const reachAdRows = adPerfRows.filter((r) => r.reach > 0);
             if (reachAdRows.length > 0) {
               await supabaseClient
                 .from('ad_performance_metrics')
-                .upsert(reachAdRows, { onConflict: 'campaign_id,creative_id,date' });
-            }
-            if (noReachAdRows.length > 0) {
-              await supabaseClient
-                .from('ad_performance_metrics')
-                .upsert(noReachAdRows, { onConflict: 'campaign_id,creative_id,date', ignoreDuplicates: true });
+                .upsert(
+                  reachAdRows.map(({ campaign_id, creative_id, date, reach }) =>
+                    ({ campaign_id, creative_id, date, reach })
+                  ),
+                  { onConflict: 'campaign_id,creative_id,date' },
+                );
             }
           }
         }));

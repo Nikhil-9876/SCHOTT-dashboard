@@ -902,6 +902,31 @@ table:not(.ad-asset-table) tbody td:first-child {
   color: #6D28D9;
 }
 
+.objective-factory-visit {
+  background: #DBEAFE;
+  color: #1D4ED8;
+}
+
+.objective-factory-visit-videos {
+  background: #DCFCE7;
+  color: #166534;
+}
+
+.objective-factory-visit-statics {
+  background: #E0E7FF;
+  color: #3730A3;
+}
+
+.objective-website-conversions {
+  background: #EDE9FE;
+  color: #6D28D9;
+}
+
+.objective-lead-gen {
+  background: #D1FAE5;
+  color: #065F46;
+}
+
 /* ── LINKEDIN ID CODE ── */
 code.linkedin-id {
   font-family: 'SFMono-Regular', 'Consolas', 'Liberation Mono', monospace;
